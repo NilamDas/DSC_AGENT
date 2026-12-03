@@ -175,16 +175,47 @@ function probePair(p11, s, privHandle, certDER) {
   return { ok:false };
 }
 
+function hasSlotValue(slot) {
+  return slot !== undefined && slot !== null;
+}
+
+function getSessionSlot(sessionInfo) {
+  if (!sessionInfo) return undefined;
+  if (hasSlotValue(sessionInfo.slotID)) return sessionInfo.slotID;
+  if (hasSlotValue(sessionInfo.slotId)) return sessionInfo.slotId;
+  if (hasSlotValue(sessionInfo.slot)) return sessionInfo.slot;
+  return undefined;
+}
+
+function normalizePkcs11Text(value) {
+  if (value === undefined || value === null) return '';
+  let text;
+  if (Buffer.isBuffer(value)) {
+    text = value.toString('utf8');
+  } else if (value instanceof Uint8Array) {
+    text = Buffer.from(value).toString('utf8');
+  } else {
+    text = String(value);
+  }
+  return text.replace(/\0/g, '').trim();
+}
+
+function deriveCertificateMachineHash(certDER) {
+  if (!certDER) return '';
+  const der = Buffer.isBuffer(certDER) ? certDER : Buffer.from(certDER);
+  if (!der.length) return '';
+  return crypto.createHash('sha256').update(der).digest('hex');
+}
+
 function getTokenSerial(p11, session) {
   try {
     const sessionInfo = p11.C_GetSessionInfo(session);
-    const slot = sessionInfo && (sessionInfo.slotID || sessionInfo.slotId || sessionInfo.slot);
-    if (!slot) return '';
+    const slot = getSessionSlot(sessionInfo);
+    // PKCS#11 slot 0 is valid. Some newer/FIPS drivers expose the slot as a
+    // numeric zero instead of the Buffer-like handle returned by older drivers.
+    if (!hasSlotValue(slot)) return '';
     const tokenInfo = p11.C_GetTokenInfo(slot);
-    const rawSerial = tokenInfo && tokenInfo.serialNumber;
-    return Buffer.isBuffer(rawSerial)
-      ? rawSerial.toString('utf8').trim()
-      : String(rawSerial || '').trim();
+    return normalizePkcs11Text(tokenInfo && tokenInfo.serialNumber);
   } catch {
     return '';
   }
@@ -197,18 +228,7 @@ function clearSigningKeyCache(dll) {
 
 function detectSigningKey(dll, pin) {
   return withSession(dll, pin, (p11, s) => {
-    let tokenSerial = '';
-    try {
-      const sessionInfo = p11.C_GetSessionInfo(s);
-      const slot = sessionInfo && (sessionInfo.slotID || sessionInfo.slotId || sessionInfo.slot);
-      if (slot) {
-        const tokenInfo = p11.C_GetTokenInfo(slot);
-        const rawSerial = tokenInfo && tokenInfo.serialNumber;
-        tokenSerial = Buffer.isBuffer(rawSerial)
-          ? rawSerial.toString('utf8').trim()
-          : String(rawSerial || '').trim();
-      }
-    } catch {}
+    const tokenSerial = getTokenSerial(p11, s);
 
     const privs = listObjects(p11, s, [{ type: PKCS11.CKA_CLASS, value: PKCS11.CKO_PRIVATE_KEY }], 50)
       .map(h => ({ handle:h, id:getAttr(p11,s,h,PKCS11.CKA_ID), label:getAttr(p11,s,h,PKCS11.CKA_LABEL) }))
@@ -243,7 +263,13 @@ function detectSigningKey(dll, pin) {
         throw err;
       }
       const res = probePair(p11, s, pair.priv.handle, pair.certDER);
-      if (res.ok) return { idHex: pair.idHex, certDER: pair.certDER, tokenSerial };
+      if (res.ok) {
+        // CK_TOKEN_INFO.serialNumber may legally be blank. FIPS 140-3 drivers
+        // increasingly do this, so use the signing certificate fingerprint as
+        // a stable, non-secret identity for authorization in that case.
+        const machineHash = tokenSerial || deriveCertificateMachineHash(pair.certDER);
+        return { idHex: pair.idHex, certDER: pair.certDER, tokenSerial: machineHash };
+      }
     }
     if (!hasUnexpiredPair && expiryError) throw expiryError;
     throw new Error('No usable signing key (probe failed)');
@@ -268,6 +294,10 @@ module.exports = {
   assertCertificateNotExpired,
   detectSigningKey,
   clearSigningKeyCache,
+  getTokenSerial,
+  getSessionSlot,
+  normalizePkcs11Text,
+  deriveCertificateMachineHash,
 };
 
 // New: list key/cert pairs for UI selection (best-effort without login)
