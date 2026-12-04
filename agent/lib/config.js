@@ -135,6 +135,7 @@ const cfg = Object.freeze({
       paths: [
         'C:/Windows/System32/wdpkcs.dll',
         'C:/Windows/SysWOW64/wdpkcs.dll',
+        'C:/Windows/System32/CryptoIDA_pkcs11.dll',
         '/usr/lib/libwdpkcs.so',
         '/usr/local/lib/libwdpkcs.so',
         '/usr/local/lib/libwdpkcs.dylib',
