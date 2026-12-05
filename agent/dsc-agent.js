@@ -233,20 +233,7 @@ function resolveTimeServerIdentityFromToken(dll, pin = '') {
 
   try {
     pkcs11lib.withSession(dll, pin, (p11, session) => {
-      let slot = null;
-      try {
-        const sInfo = p11.C_GetSessionInfo(session);
-        slot = sInfo && (sInfo.slotID || sInfo.slotId || sInfo.slot);
-      } catch { }
-      if (!slot) {
-        try {
-          const slots = p11.C_GetSlotList(true) || [];
-          slot = slots[0] || null;
-        } catch { }
-      }
-      if (!slot) return;
-      const tInfo = p11.C_GetTokenInfo(slot);
-      const serial = tInfo && tInfo.serialNumber ? String(tInfo.serialNumber).trim() : '';
+      const serial = pkcs11lib.getTokenSerial(p11, session);
       if (serial) out.serialNumber = serial;
     });
   } catch { }
@@ -1938,10 +1925,11 @@ app.post('/token/details', requireAuth, async (req, res) => {
       // Token info
       const slotInfo = p11.C_GetTokenInfo(slot);
       info = {
-        label: slotInfo.label && slotInfo.label.trim(),
-        manufacturer: slotInfo.manufacturerID && slotInfo.manufacturerID.trim(),
-        model: slotInfo.model && slotInfo.model.trim(),
-        serial: slotInfo.serialNumber && slotInfo.serialNumber.trim(),
+        label: pkcs11lib.normalizePkcs11Text(slotInfo.label),
+        manufacturer: pkcs11lib.normalizePkcs11Text(slotInfo.manufacturerID),
+        model: pkcs11lib.normalizePkcs11Text(slotInfo.model),
+        serial: pkcs11lib.normalizePkcs11Text(slotInfo.serialNumber)
+          || pkcs11lib.deriveCertificateMachineHash(certDER),
       };
       // Parse subject fields and validity from certDER
       if (certDER) {
